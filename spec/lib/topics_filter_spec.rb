@@ -1059,6 +1059,38 @@ RSpec.describe TopicsFilter do
         expect(filtered("status:deleted")).to eq([])
       end
 
+      context "when filtering a category moderated by the user" do
+        fab!(:category) { Fabricate(:category, name: "Gossip", slug: "gossip") }
+        fab!(:category_moderator) { Fabricate(:user) }
+        fab!(:deleted_topic) do
+          Fabricate(:topic, category:, title: "Shanna", deleted_at: Time.zone.now)
+        end
+
+        before do
+          SiteSetting.enable_category_group_moderation = true
+          Fabricate(:category_moderation_group, category:, group:)
+          group.add(category_moderator)
+        end
+
+        it "returns deleted topics with keywords regardless of filter order" do
+          SearchIndexer.enable
+          Fabricate(:post, topic: deleted_topic, raw: "Shanna")
+
+          [
+            "category:gossip status:deleted Shanna",
+            "status:deleted Shanna category:gossip",
+          ].each do |query|
+            expect(filtered(query, category_moderator.guardian)).to contain_exactly(
+              deleted_topic.id,
+            )
+          end
+        end
+
+        it "does not return deleted topics to non-moderators" do
+          expect(filtered("category:gossip status:deleted", user.guardian)).to eq([])
+        end
+      end
+
       it "returns only archived topics for `status:archived`" do
         expect(filtered("status:archived")).to contain_exactly(archived_topic.id)
       end

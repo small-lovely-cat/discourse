@@ -86,7 +86,7 @@ class TopicsFilter
 
     negated_topic_scopes = []
 
-    filters.each do |filter, pairs|
+    filters.sort_by { |filter, _| filter == "category" ? 0 : 1 }.each do |filter, pairs|
       if SELF_NEGATING_FILTERS.include?(filter)
         positive, negated = pairs, []
       else
@@ -111,6 +111,10 @@ class TopicsFilter
     if Topic::KeywordSearch.valid_term?(keywords)
       posts = Post.all
       posts = posts.where.not(post_type: Post.types[:whisper]) unless @guardian.can_see_whispers?
+      posts =
+        posts.where(
+          topic_id: @scope.except(:order, :limit, :offset).reselect(:id),
+        )
       @scope = @scope.with_post_keywords(keywords, posts)
     end
 
@@ -125,7 +129,7 @@ class TopicsFilter
     @custom_status_filters ||= {}
   end
 
-  def filter_status(status:, category_id: nil)
+  def filter_status(status:, category_ids: nil)
     case status
     when "open"
       @scope = @scope.where("NOT topics.closed AND NOT topics.archived")
@@ -138,9 +142,13 @@ class TopicsFilter
     when "unlisted"
       @scope = @scope.where("NOT topics.visible")
     when "deleted"
-      category = category_id.present? ? Category.find_by(id: category_id) : nil
+      categories = Category.where(id: category_ids)
 
-      if @guardian.can_see_deleted_topics?(category)
+      can_see_deleted_topics =
+        categories.any? { |category| @guardian.can_see_deleted_topics?(category) } ||
+          (category_ids.blank? && @guardian.can_see_deleted_topics?(nil))
+
+      if can_see_deleted_topics
         @scope = @scope.unscope(where: :deleted_at).where.not(topics: { deleted_at: nil })
 
         if !@guardian.can_delete_all_posts_and_topics?
@@ -340,7 +348,7 @@ class TopicsFilter
     when "group"
       filter_participation(values: key_prefixes.zip(filter_values), by: :groups)
     when "status"
-      filter_values.each { |status| filter_status(status:) }
+      filter_values.each { |status| filter_status(status:, category_ids: @selected_category_ids) }
     when "tag_group"
       filter_tag_groups(values: key_prefixes.zip(filter_values))
     when "tag"
@@ -593,6 +601,8 @@ class TopicsFilter
       @scope = @scope.none
       return
     end
+
+    @selected_category_ids = include_category_ids
 
     # Use `NOT EXISTS` instead of `NOT IN` to avoid performance issues with large arrays.
     @scope = @scope.where(<<~SQL) if exclude_category_ids.present?
